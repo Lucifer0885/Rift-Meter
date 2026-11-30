@@ -25,6 +25,8 @@ pub struct OverlaySettings {
     pub show_timer: bool,
     /// Share of the party's damage (party view).
     pub show_share: bool,
+    /// Off: the overlay blurs character names (its eye button).
+    pub show_names: bool,
     /// One row per party member instead of only your own numbers.
     pub party_mode: bool,
     /// Per-source rows (direct hits, each summon type) in the one-character view.
@@ -61,6 +63,7 @@ impl Default for OverlaySettings {
             show_max_hit: true,
             show_timer: true,
             show_share: true,
+            show_names: true,
             party_mode: false,
             show_skills: true,
             show_casts: true,

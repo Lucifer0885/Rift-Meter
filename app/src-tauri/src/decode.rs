@@ -39,6 +39,8 @@ pub fn kind_element(kind: u8) -> Option<&'static str> {
         3 => "Lightning",
         4 => "Andermagic",
         5 => "Poison",
+        // Soulweaver only (captures/2026-11-30_soulweaver*.pcapng).
+        6 => "NetherMagic",
         _ => return None,
     })
 }
@@ -76,7 +78,7 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// Class numbers in the player info, in the client's order (ui/emblem_class_* at 0x140f49610):
 /// confirmed 1 = Spellweaver (mage), 2 = Ranger.
-const CLASSES: [&str; 4] = ["Dragonknight", "Spellweaver", "Ranger", "Steam Mechanicus"];
+const CLASSES: [&str; 5] = ["Dragonknight", "Spellweaver", "Ranger", "Steam Mechanicus", "Soulweaver"];
 const PLAYER_INFO: u8 = 0x97;
 /// The same record for some characters, without the zone name (captures/2026-11-13_character_switch).
 const PLAYER_INFO_SHORT: u8 = 0xa7;
@@ -137,7 +139,7 @@ pub struct Hit {
     /// Effect damage (burn ticks, frost explosions...): no attacker in the record; the server
     /// only sends these for your own damage ("DamageDone").
     pub effect: bool,
-    /// Fire / Ice / Lightning / Poison / Andermagic, when the record names it.
+    /// Fire / Ice / Lightning / Poison / Andermagic / NetherMagic, when the record names it.
     pub element: Option<String>,
     /// Rift Echo (Rift Force arcane vessel): an extra hit right after the one that triggered it,
     /// flagged by bit 0 of the kind byte.
@@ -432,6 +434,9 @@ pub const EFFECT_MARKERS: &[(&[u8], &str, &str, f64)] = &[
     // come as untagged Physical area hits from you once a second, the last ~0.6 s after the last
     // aura (captures/2026-11-12_dragonknight_passives).
     (b"talent_warrior_skill_earthquake_rain", "Unleashed Dragon", "Physical", 1.5),
+    // Bone Prison (Soulweaver) with the Bone Cleaver talent: one untagged Physical area hit per mob
+    // ~0.07 s later (captures/2026-11-30_soulweaver_cleaver_shield). Without it: _aura_default.
+    (b"necro_boneprison_damage", "Bone Prison", "Physical", 0.4),
 ];
 
 /// Sources (see EFFECT_MARKERS) whose aura is in this message.
@@ -694,21 +699,30 @@ const SKILL_RENUMBER: [(u16, u16, u16); 1] = [
     (0x074e, 0x079f, 0x20), // Dragonknight, Spellweaver, Ranger, Steam Mechanicus: was 0x072e..=0x077f
 ];
 
+/// The 0x20 ids the update inserted there. The old Dragonknight and Spellweaver numbers in our
+/// tables overlap them, so they are kept apart by this offset: game id 0x072e is 0x872e here.
+const SOULWEAVER_GAME_IDS: std::ops::RangeInclusive<u16> = 0x072e..=0x074d;
+const SOULWEAVER_OFFSET: u16 = 0x8000;
+
 /// A skill id as the game sent it at `time`, in the numbering the tables use.
 pub fn from_game_id(id: u16, time: f64) -> u16 {
     if time < SKILL_RENUMBER_TIME {
         return id;
     }
+    if SOULWEAVER_GAME_IDS.contains(&id) {
+        return id + SOULWEAVER_OFFSET;
+    }
     SKILL_RENUMBER.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&id)).map_or(id, |(_, _, d)| id - d)
 }
 
-/// "Spellweaver" / "Ranger" for a known skill id.
+/// Class of a known skill id.
 pub fn skill_class(id: u16) -> Option<&'static str> {
     match id {
         0x073f..=0x0757 => Some("Spellweaver"),
         0x0758..=0x076a => Some("Ranger"),
         0x072e..=0x073e => Some("Dragonknight"),
         0x076b..=0x077f => Some("Steam Mechanicus"),
+        0x872e..=0x874d => Some("Soulweaver"),
         _ => None,
     }
 }
@@ -802,6 +816,25 @@ const SKILLS: &[(u16, &str, bool)] = &[
     (0x0777, "Steam Conductor", false), // user-confirmed
     (0x076c, "Iron Dwarf", false), // user-confirmed
     (0x076b, "Stop Iron Dwarf", false), // user-confirmed: leaves Iron Dwarf form
+    // Soulweaver (captures/2026-11-30_soulweaver.pcapng): game ids 073a..0748, see
+    // SOULWEAVER_OFFSET. Named from the skill bar the client sends (C2S 0x51, internal names) and
+    // what each cast spawns. Bone Shield is no skill: Bone Reforge gives its stacks.
+    (0x873a, "Bone Spikes", true),
+    (0x873b, "Bone Spear", true),
+    (0x873c, "Bone Prison", false),
+    (0x873d, "Bone Reforge", false),
+    // Bone Storm, Army of the Dead and Shadow of Mortis deal area ticks (Meter::soulweaver_area).
+    (0x873e, "Bone Storm", false),
+    (0x873f, "Wraith Decoy", false),
+    (0x8740, "Skeleton Archer", false),
+    (0x8741, "Skeleton Warrior", false),
+    (0x8742, "Bone Mage", false), // NecroSkeletonMage
+    (0x8743, "Soul Call", false),
+    (0x8744, "Army of the Dead", false),
+    (0x8745, "Soul Bolt", true),
+    (0x8746, "Death Hound", false),
+    (0x8747, "Death's Gaze", true),
+    (0x8748, "Shadow of Mortis", false),
 ];
 
 pub fn skill_name(id: u16) -> String {
@@ -813,7 +846,11 @@ pub fn skill_name(id: u16) -> String {
 }
 
 pub fn skill_deals_damage(id: u16) -> bool {
-    SKILLS.iter().find(|s| s.0 == id).is_none_or(|s| s.2)
+    match SKILLS.iter().find(|s| s.0 == id) {
+        Some(s) => s.2,
+        // Every Soulweaver skill with hits of its own is listed: an unlisted one takes none.
+        None => skill_class(id) != Some("Soulweaver"),
+    }
 }
 
 /// Element of a skill's direct hits (only where it is unambiguous from the skill).
@@ -923,6 +960,11 @@ pub fn summon_skill(template: &str) -> Option<&'static str> {
         // Master of Poison level 2: on a kill, a chance to spawn 3 poison bullets circling for
         // 10 s ("Poison orbital field" in the meter before; template seen by the user live).
         ("poison_orbital_field", "Master of Poison"),
+        // Soulweaver.
+        ("necro_skeleton_archer", "Skeleton Archer"),
+        ("necro_skeleton_warrior", "Skeleton Warrior"),
+        ("necro_skeleton_mage", "Bone Mage"),
+        ("necro_death_hound", "Death Hound"),
         // Jewels that summon a fighter.
         ("jewel_buff_snow_wolf", "Jewel of Glacial Fang"),
     ]

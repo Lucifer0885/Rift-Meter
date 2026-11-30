@@ -17,6 +17,8 @@ export interface OverlaySettings {
   showMaxHit: boolean
   showTimer: boolean
   showShare: boolean
+  /** Off: the overlay blurs character names (its eye button). */
+  showNames: boolean
   partyMode: boolean
   showSkills: boolean
   showCasts: boolean
@@ -74,7 +76,7 @@ export interface AttackerView {
   share: number
   sources: SourceView[]
   elements: ElementView[]
-  /** "Ranger", "Spellweaver", "Dragonknight", "Steam Mechanicus"; null if unknown. */
+  /** "Ranger", "Spellweaver", "Dragonknight", "Steam Mechanicus", "Soulweaver"; null if unknown. */
   class?: string | null
   level?: number | null
 }

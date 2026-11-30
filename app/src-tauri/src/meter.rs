@@ -35,6 +35,50 @@ const BOMB_WINDOW: f64 = 3.0;
 /// the caster, once a second for 5 s after the last hit (2026-11-12_dragonknight, 2026-11-20_dk_skill_ids).
 const BLEED_SKILLS: [u16; 2] = [0x0730, 0x0731];
 const BLEED_WINDOW: f64 = 6.0;
+/// Bleed ticks land this long after the swing's cast, plus whole seconds.
+const BLEED_PHASE: f64 = 0.33;
+/// Unleashed Dragon's rain follows its owner's Fury of the Dragon (last tick 9.9 s after the cast).
+const FURY_SKILL: u16 = 0x073c;
+const RAIN_WINDOW: f64 = 11.0;
+const UNLEASHED_DRAGON: &str = "Unleashed Dragon";
+
+/// Soulweaver skills that deal untagged area ticks: (skill, element, first tick after the cast, seconds
+/// between ticks, last tick after the cast with some slack). captures/2026-11-30_soulweaver.pcapng.
+const SOULWEAVER_TICKS: [(u16, &str, f64, f64, f64); 3] = [
+    (0x873e, "Physical", 2.25, 1.0, 10.5), // Bone Storm
+    (0x8744, "NetherMagic", 2.42, 1.0, 11.0), // Army of the Dead
+    (0x8748, "NetherMagic", 2.20, 0.8, 12.5), // Shadow of Mortis
+];
+
+/// Bone Prison's hit (Bone Cleaver talent) comes this long after its cast.
+const BONE_PRISON: u16 = 0x873c;
+const BONE_PRISON_DELAY: f64 = 0.885;
+
+/// Bone Reforge gives stacks of Bone Shield (4 s): hit while they last, you strike back for 1% of
+/// your base damage per stack (50% at most; a Bone Storm tick does 200%).
+const BONE_REFORGE: u16 = 0x873d;
+const BONE_SHIELD: &str = "Bone Shield";
+const BONE_SHIELD_WINDOW: f64 = 5.0;
+const BONE_STORM: u16 = 0x873e;
+
+/// A Soulweaver area tick already placed.
+struct SoulTick {
+    time: f64,
+    owner: u32,
+    crit: bool,
+    max_hp: u64,
+    damage: u32,
+    skill: u16,
+}
+
+/// A rain tick seen: what later area hits of that player are compared with.
+struct RainTick {
+    time: f64,
+    owner: u32,
+    crit: bool,
+    max_hp: u64,
+    damage: u32,
+}
 /// Steam Conductor's second frost explosion comes 3 s after the cast.
 const STEAM_CONDUCTOR_WINDOW: f64 = 4.5;
 /// Turrets last 10 s (Mechanical Turret tooltip); with Master of Ice, Tactical Turret explodes when it disappears.
@@ -389,6 +433,8 @@ pub struct Meter {
     /// When each summon spawned (kept per zone, like `entities`).
     spawn_times: HashMap<u32, f64>,
     talent_bomb_hits: std::cell::RefCell<VecDeque<(f64, u32)>>,
+    rain_ticks: std::cell::RefCell<VecDeque<RainTick>>,
+    soul_ticks: std::cell::RefCell<VecDeque<SoulTick>>,
     recent: VecDeque<HitView>,
     targets: HashMap<u32, TargetState>,
     /// Every hit decoded so far, counted or not.
@@ -426,6 +472,8 @@ impl Meter {
             talent_bombs: VecDeque::new(),
             spawn_times: HashMap::new(),
             talent_bomb_hits: Default::default(),
+            rain_ticks: Default::default(),
+            soul_ticks: Default::default(),
             recent: VecDeque::new(),
             targets: HashMap::new(),
             hits_seen: 0,
@@ -461,8 +509,8 @@ impl Meter {
             self.my_class = Some("Ranger");
         } else if DK_SKILLS.contains(&skill) {
             self.my_class = Some("Dragonknight");
-        } else if skill_class(skill) == Some("Steam Mechanicus") {
-            self.my_class = Some("Steam Mechanicus");
+        } else if let Some(class) = skill_class(skill) {
+            self.my_class = Some(class);
         }
         while self.casts.front().is_some_and(|c| t - c.0 > 60.0) {
             self.casts.pop_front();
@@ -669,6 +717,13 @@ impl Meter {
         }
     }
 
+    /// An aura of this source seen just before `t` (within its own window).
+    fn source_marker_near(&self, t: f64, source: &str) -> bool {
+        self.effect_markers.iter().any(|(mt, src)| {
+            *src == source && EFFECT_MARKERS.iter().any(|(_, s, _, win)| s == src && (0.0..=*win).contains(&(t - mt)))
+        })
+    }
+
     /// The effect aura of this element seen just before 	 (within its own window): the most recent,
     /// and on a tie (auras resent together) the source you cast last.
     fn marker_near(&self, t: f64, element: &str) -> Option<&'static str> {
@@ -682,16 +737,121 @@ impl Meter {
             .map(|m| m.1)
     }
 
+    /// A Dragonknight's untagged Physical area hit: Bleed or Unleashed Dragon, going by that
+    /// player's own casts (the rain aura doesn't say whose it is).
+    fn dragonknight_area(&self, t: f64, hit: &Hit, casts: &VecDeque<(f64, u16)>) -> Option<String> {
+        if hit.element.as_deref() != Some("Physical") {
+            return None;
+        }
+        let cast_within = |ids: &[u16], window: f64| casts.iter().rev().find(|(ct, id)| ids.contains(id) && (0.0..=window).contains(&(t - ct)));
+        let bleed = cast_within(&BLEED_SKILLS, BLEED_WINDOW);
+        let rain = cast_within(&[FURY_SKILL], RAIN_WINDOW).is_some() && self.source_marker_near(t, UNLEASHED_DRAGON);
+        if let Some((_, id)) = bleed {
+            let is_bleed = !rain || {
+                // Both running. The rain does 200% of base damage, the Bleed 2% a stack (100% at
+                // most): compare with the rain on an equal mob, or by tick timing before there is one.
+                let ticks = self.rain_ticks.borrow();
+                let biggest = ticks
+                    .iter()
+                    .filter(|r| r.owner == hit.owner && r.crit == hit.crit && r.max_hp == hit.target_max_hp && t - r.time <= RAIN_WINDOW)
+                    .map(|r| r.damage)
+                    .max();
+                match biggest {
+                    Some(d) => (hit.damage as f64) < d as f64 * 0.6,
+                    None => casts.iter().any(|(ct, id)| {
+                        let after = t - ct - BLEED_PHASE;
+                        BLEED_SKILLS.contains(id) && (-0.12..=BLEED_WINDOW).contains(&after) && (after - after.round()).abs() <= 0.12
+                    }),
+                }
+            };
+            if is_bleed {
+                return Some(skill_name(*id));
+            }
+        }
+        if !rain {
+            return None;
+        }
+        let mut ticks = self.rain_ticks.borrow_mut();
+        ticks.retain(|r| t - r.time <= RAIN_WINDOW);
+        ticks.push_back(RainTick { time: t, owner: hit.owner, crit: hit.crit, max_hp: hit.target_max_hp, damage: hit.damage });
+        Some(UNLEASHED_DRAGON.into())
+    }
+
+    /// A Soulweaver's untagged area tick, going by that player's own casts. With several of the
+    /// skills running: the one that did this same damage on an equal mob before, else the one
+    /// whose tick timing fits best.
+    fn soulweaver_area(&self, t: f64, hit: &Hit, casts: &VecDeque<(f64, u16)>) -> Option<String> {
+        // (skill, how far off its tick timing this hit is)
+        let running: Vec<(u16, f64)> = SOULWEAVER_TICKS
+            .iter()
+            .filter_map(|&(skill, element, first, every, last)| {
+                // A mastery may change the element, but never from one of these two to the other.
+                let is = hit.element.as_deref().unwrap_or("Physical");
+                if is != element && matches!(is, "Physical" | "NetherMagic") {
+                    return None;
+                }
+                let (ct, _) = casts.iter().rev().find(|(ct, id)| *id == skill && (first - 0.3..=last).contains(&(t - ct)))?;
+                let n = (t - ct - first) / every;
+                Some((skill, (n - n.round()).abs() * every))
+            })
+            .collect();
+        let mut ticks = self.soul_ticks.borrow_mut();
+        ticks.retain(|s| t - s.time <= 12.5);
+        let shield = hit.element.as_deref() == Some("Physical")
+            && casts.iter().any(|(ct, id)| *id == BONE_REFORGE && (0.0..=BONE_SHIELD_WINDOW).contains(&(t - ct)));
+        if shield {
+            let storm = ticks
+                .iter()
+                .filter(|s| s.skill == BONE_STORM && s.owner == hit.owner && s.crit == hit.crit && s.max_hp == hit.target_max_hp)
+                .map(|s| s.damage)
+                .max();
+            let is_shield = match storm {
+                Some(d) => (hit.damage as f64) < d as f64 * 0.3,
+                // Nothing to compare with: unless it fits Bone Storm's or Bone Prison's timing.
+                None => {
+                    let prison = self.source_marker_near(t, "Bone Prison")
+                        && casts.iter().any(|(ct, id)| *id == BONE_PRISON && (t - ct - BONE_PRISON_DELAY).abs() <= 0.15);
+                    !prison && running.iter().all(|r| r.1 > 0.15)
+                }
+            };
+            if is_shield {
+                return Some(BONE_SHIELD.into());
+            }
+        }
+        // Bone Cleaver's Bone Prison hit, unless Bone Storm's timing fits it better.
+        if hit.element.as_deref() == Some("Physical") && self.source_marker_near(t, "Bone Prison") {
+            let off = casts.iter().rev().find(|(_, id)| *id == BONE_PRISON).map(|(ct, _)| (t - ct - BONE_PRISON_DELAY).abs());
+            if off.is_some_and(|o| o <= 0.3 && running.iter().all(|r| o <= r.1)) {
+                return Some(skill_name(BONE_PRISON));
+            }
+        }
+        let known = ticks
+            .iter()
+            .rev()
+            .find(|s| {
+                s.owner == hit.owner
+                    && s.crit == hit.crit
+                    && s.max_hp == hit.target_max_hp
+                    && s.damage == hit.damage
+                    && running.iter().any(|r| r.0 == s.skill)
+            })
+            .map(|s| s.skill);
+        let skill = known.or_else(|| running.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|r| r.0))?;
+        ticks.push_back(SoulTick { time: t, owner: hit.owner, crit: hit.crit, max_hp: hit.target_max_hp, damage: hit.damage, skill });
+        Some(skill_name(skill))
+    }
+
     /// Untagged area damage that names its owner: Dwarf in the Box right after its explosion
     /// aura, otherwise a Mine the owner placed (mines can wait a long time for a mob).
-    fn area_source(&self, t: f64, owner: u32, mine: bool, dmg: u32) -> String {
+    fn area_source(&self, t: f64, hit: &Hit, mine: bool) -> String {
+        let casts = if mine { Some(&self.casts) } else { self.party_casts.get(&hit.owner) };
+        if let Some(source) = casts.and_then(|q| self.dragonknight_area(t, hit, q).or_else(|| self.soulweaver_area(t, hit, q))) {
+            return source;
+        }
+        let dmg = hit.damage;
         if self.box_exploded_before(t) {
             return "Dwarf in the Box".into();
         }
-        if let Some(src) = self.marker_near(t, "Physical") {
-            return src.into();
-        }
-        let casts = if mine { Some(&self.casts) } else { self.party_casts.get(&owner) };
         // Bomb's explosion lands ~1.8 s after the cast, together with its Fire record. Explosive
         // Support's bombs look the same; whichever came last.
         let bomb = casts.and_then(|q| q.iter().rev().find(|(ct, id)| *id == BOMB_SKILL && *ct <= t && t - ct <= BOMB_WINDOW)).map(|c| c.0);
@@ -708,9 +868,6 @@ impl Meter {
         }
         if casts.is_some_and(|q| q.iter().any(|(ct, id)| *id == MINE_SKILL && *ct <= t && t - ct <= 60.0)) {
             return "Mine".into();
-        }
-        if let Some((_, id)) = casts.and_then(|q| q.iter().rev().find(|(ct, id)| BLEED_SKILLS.contains(id) && *ct <= t && t - ct <= BLEED_WINDOW)) {
-            return skill_name(*id);
         }
         AREA_SOURCE.into()
     }
@@ -835,7 +992,7 @@ impl Meter {
         }
         // Area records come with their owner as attacker; tagged effects have none.
         if hit.effect && hit.attacker != 0 {
-            return self.area_source(t, hit.owner, mine, hit.damage);
+            return self.area_source(t, hit, mine);
         }
         if hit.effect {
             return self.effect_source(t, hit.element.as_deref(), hit.damage);
@@ -1313,5 +1470,194 @@ impl Meter {
 impl Default for Meter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DK: u32 = 0x10002;
+    const DWARF: u32 = 0x10003;
+
+    fn area(owner: u32, damage: u32, element: &str) -> Hit {
+        Hit {
+            damage,
+            attacker: owner,
+            owner,
+            target: 0,
+            crit: false,
+            target_hp: 1,
+            target_max_hp: 1000,
+            at: (0, 0),
+            effect: true,
+            element: Some(element.into()),
+            echo: false,
+        }
+    }
+
+    /// You (a Dragonknight) cast Fury of the Dragon at 100; the rain aura is up until 109.
+    fn raining() -> Meter {
+        let mut m = Meter::new();
+        m.casts.push_back((100.0, FURY_SKILL));
+        for i in 1..10 {
+            m.on_effect_marker(100.0 + i as f64, UNLEASHED_DRAGON);
+        }
+        m
+    }
+
+    #[test]
+    fn rain_is_the_casters() {
+        let m = raining();
+        assert_eq!(m.area_source(103.0, &area(DK, 116_941, "Physical"), true), UNLEASHED_DRAGON);
+        // Another player's damage during your rain.
+        assert_eq!(m.area_source(103.0, &area(0x10009, 5000, "Physical"), false), AREA_SOURCE);
+        assert_eq!(m.area_source(103.0, &area(DK, 5000, "Poison"), true), AREA_SOURCE);
+        // Someone else's rain: you didn't cast Fury.
+        let mut other = raining();
+        other.casts.clear();
+        assert_eq!(other.area_source(103.0, &area(DK, 5000, "Physical"), true), AREA_SOURCE);
+    }
+
+    #[test]
+    fn dwarf_mine_and_bomb_keep_their_rows_in_the_rain() {
+        let mut m = raining();
+        m.party_casts.entry(DWARF).or_default().push_back((101.0, MINE_SKILL));
+        assert_eq!(m.area_source(103.0, &area(DWARF, 5000, "Physical"), false), "Mine");
+        m.party_casts.entry(DWARF).or_default().push_back((102.0, BOMB_SKILL));
+        assert_eq!(m.area_source(103.8, &area(DWARF, 5000, "Physical"), false), "Bomb");
+    }
+
+    #[test]
+    fn party_dragonknight_rain_and_bleed() {
+        let mut m = raining();
+        m.casts.clear();
+        m.party_casts.entry(DK).or_default().push_back((100.0, FURY_SKILL));
+        assert_eq!(m.area_source(103.0, &area(DK, 9000, "Physical"), false), UNLEASHED_DRAGON);
+        m.party_casts.entry(DK).or_default().push_back((103.1, BLEED_SKILLS[0]));
+        assert_eq!(m.area_source(103.6, &area(DK, 90, "Physical"), false), skill_name(BLEED_SKILLS[0]));
+    }
+
+    #[test]
+    fn bleed_and_rain_together() {
+        let mut m = raining();
+        let bleed = skill_name(BLEED_SKILLS[0]);
+        m.casts.push_back((101.0, BLEED_SKILLS[0]));
+        // No rain tick to compare with yet: by timing.
+        assert_eq!(m.area_source(102.35, &area(DK, 1454, "Physical"), true), bleed);
+        assert_eq!(m.area_source(102.80, &area(DK, 116_941, "Physical"), true), UNLEASHED_DRAGON);
+        // Then by size, whatever the timing, up to a full 50-stack Bleed.
+        assert_eq!(m.area_source(103.80, &area(DK, 58_000, "Physical"), true), bleed);
+        assert_eq!(m.area_source(104.33, &area(DK, 116_941, "Physical"), true), UNLEASHED_DRAGON);
+    }
+
+    #[test]
+    fn soulweaver_ticks() {
+        let mut m = Meter::new();
+        m.casts.push_back((100.0, 0x873e));
+        // Too early for its first tick, then in, then over.
+        assert_eq!(m.area_source(100.93, &area(DK, 975, "Physical"), true), AREA_SOURCE);
+        assert_eq!(m.area_source(102.25, &area(DK, 21_176, "Physical"), true), "Bone Storm");
+        assert_eq!(m.area_source(111.0, &area(DK, 21_176, "Physical"), true), AREA_SOURCE);
+        // Another player's hits.
+        assert_eq!(m.area_source(103.0, &area(DWARF, 500, "Physical"), false), AREA_SOURCE);
+    }
+
+    #[test]
+    fn soulweaver_ticks_overlapping() {
+        let mut m = Meter::new();
+        m.casts.push_back((100.0, 0x873e)); // ticks at x.25
+        m.casts.push_back((101.2, 0x8744)); // ticks at x.62
+        assert_eq!(m.area_source(104.25, &area(DK, 21_176, "Physical"), true), "Bone Storm");
+        assert_eq!(m.area_source(104.62, &area(DK, 7_606, "NetherMagic"), true), "Army of the Dead");
+        // Late by lag: the damage says which.
+        assert_eq!(m.area_source(105.50, &area(DK, 21_176, "Physical"), true), "Bone Storm");
+        // Shadow of Mortis ticks every 0.8 s: 106.2, 107.0, ...
+        m.casts.push_back((104.0, 0x8748));
+        assert_eq!(m.area_source(107.0, &area(DK, 30_424, "NetherMagic"), true), "Shadow of Mortis");
+        // Physical damage during Mortis and Army alone is neither of them (reflect, Bone Prison).
+        m.casts.pop_front();
+        assert_eq!(m.area_source(107.1, &area(DK, 500, "Physical"), true), AREA_SOURCE);
+    }
+
+    #[test]
+    fn bone_prison_with_bone_cleaver() {
+        let mut m = Meter::new();
+        m.casts.push_back((100.0, BONE_PRISON));
+        // No damage aura (no talent): not its hit.
+        assert_eq!(m.area_source(100.89, &area(DK, 21_176, "Physical"), true), AREA_SOURCE);
+        m.on_effect_marker(100.82, "Bone Prison");
+        assert_eq!(m.area_source(100.89, &area(DK, 21_176, "Physical"), true), "Bone Prison");
+        assert_eq!(m.area_source(100.89, &area(DK, 500, "NetherMagic"), true), AREA_SOURCE);
+        // Another player's hit at that moment.
+        assert_eq!(m.area_source(100.89, &area(DWARF, 500, "Physical"), false), AREA_SOURCE);
+        // Bone Storm running, same damage (both 200%): its tick and the prison, by timing.
+        m.casts.push_front((98.0, 0x873e)); // ticks at x.25
+        m.on_effect_marker(101.0, "Bone Prison");
+        assert_eq!(m.area_source(100.89, &area(DK, 21_176, "Physical"), true), "Bone Prison");
+        assert_eq!(m.area_source(101.24, &area(DK, 21_176, "Physical"), true), "Bone Storm");
+        assert_eq!(m.area_source(102.25, &area(DK, 21_176, "Physical"), true), "Bone Storm");
+    }
+
+    #[test]
+    fn bone_prison_does_not_hide_the_rain() {
+        let mut m = raining();
+        m.on_effect_marker(103.0, "Bone Prison");
+        m.effect_markers.make_contiguous().sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(m.area_source(103.1, &area(DK, 116_941, "Physical"), true), UNLEASHED_DRAGON);
+    }
+
+    #[test]
+    fn bone_shield_strikes_back() {
+        let mut m = Meter::new();
+        m.casts.push_back((100.0, BONE_REFORGE));
+        assert_eq!(m.area_source(103.66, &area(DK, 529, "Physical"), true), BONE_SHIELD);
+        assert_eq!(m.area_source(103.66, &area(DK, 529, "NetherMagic"), true), AREA_SOURCE);
+        assert_eq!(m.area_source(106.0, &area(DK, 529, "Physical"), true), AREA_SOURCE);
+        // Another player's hit.
+        assert_eq!(m.area_source(103.66, &area(DWARF, 529, "Physical"), false), AREA_SOURCE);
+        // With Bone Storm (ticks at x.25): by timing until there is a tick to compare with, then by
+        // size, even on the same beat.
+        m.casts.push_back((101.0, BONE_STORM));
+        assert_eq!(m.area_source(103.25, &area(DK, 21_176, "Physical"), true), "Bone Storm");
+        assert_eq!(m.area_source(103.70, &area(DK, 635, "Physical"), true), BONE_SHIELD);
+        assert_eq!(m.area_source(104.25, &area(DK, 529, "Physical"), true), BONE_SHIELD);
+        assert_eq!(m.area_source(104.25, &area(DK, 21_176, "Physical"), true), "Bone Storm");
+        // A Bone Prison hit while the shield is up.
+        m.casts.push_back((103.8, BONE_PRISON));
+        m.on_effect_marker(104.62, "Bone Prison");
+        assert_eq!(m.area_source(104.685, &area(DK, 24_684, "Physical"), true), "Bone Prison");
+    }
+
+    #[test]
+    fn unlisted_soulweaver_skill_takes_no_hits() {
+        assert!(!skill_deals_damage(0x8739));
+        assert!(skill_deals_damage(0x8745)); // Soul Bolt
+        assert!(skill_deals_damage(0x0fff)); // unknown, other classes: as before
+        let mut m = Meter::new();
+        m.casts.push_back((100.0, 0x8745));
+        m.casts.push_back((100.2, 0x8739));
+        assert_eq!(m.recent_skill(100.4).as_deref(), Some("Soul Bolt"));
+    }
+
+    #[test]
+    fn soulweaver_ids_stay_apart() {
+        use crate::decode::from_game_id;
+        let (before, after) = (1_794_555_420.0, 1_796_059_840.0);
+        assert_eq!(skill_name(from_game_id(0x073a, after)), "Bone Spikes");
+        assert_eq!(skill_name(from_game_id(0x0748, after)), "Shadow of Mortis");
+        assert_eq!(skill_name(from_game_id(0x073a, before)), "Banner of War");
+        assert_eq!(skill_name(from_game_id(0x075a, after)), "Banner of War");
+        assert_eq!(skill_class(from_game_id(0x073a, after)), Some("Soulweaver"));
+        assert_eq!(skill_class(from_game_id(0x074e, after)), Some("Dragonknight"));
+    }
+
+    #[test]
+    fn bleed_is_physical_only() {
+        let mut m = Meter::new();
+        m.casts.push_back((100.0, BLEED_SKILLS[1]));
+        assert_eq!(m.area_source(101.3, &area(DK, 1454, "Physical"), true), skill_name(BLEED_SKILLS[1]));
+        assert_eq!(m.area_source(101.3, &area(DK, 1454, "Fire"), true), AREA_SOURCE);
+        assert_eq!(m.area_source(107.0, &area(DK, 1454, "Physical"), true), AREA_SOURCE);
     }
 }

@@ -30,6 +30,8 @@ const NAMED_ICONS: Record<string, string> = {
   'Master of Lightning': 'lightning-mastery',
   'Master of Poison': 'poison-mastery',
   Shieldwall: 'dwarf_skill_shieldwall',
+  'Bone Shield': 'necro_skill_boneshield',
+  "Death's Gaze": 'deaths-gaze',
 }
 
 const slugify = (name: string) =>
@@ -48,6 +50,7 @@ const CLASS_ICONS: Record<string, string> = {
   Spellweaver: 'class-spellweaver',
   Ranger: 'class-ranger',
   'Steam Mechanicus': 'class-dwarf',
+  Soulweaver: 'class-soulweaver',
 }
 
 export const classIcon = (cls: string): string | undefined => bySlug[CLASS_ICONS[cls]]

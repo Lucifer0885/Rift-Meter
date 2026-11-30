@@ -89,6 +89,22 @@ function ResetIcon() {
   );
 }
 
+/** Open eye: names shown. Struck through: names blurred. */
+function EyeIcon({ open }: { open: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z" />
+      <circle cx="8" cy="8" r="2" />
+      {!open && <path d="M2.5 13.5l11-11" />}
+    </svg>
+  );
+}
+
+/** A character name, blurred while names are hidden. */
+function Name({ name, hidden }: { name: string; hidden: boolean }) {
+  return <span className={`truncate ${hidden ? "blur-[3px] select-none" : ""}`}>{name}</span>;
+}
+
 function LockIcon({ locked }: { locked: boolean }) {
   return (
     <svg
@@ -366,6 +382,16 @@ export default function Overlay() {
       });
   };
 
+  const namesHidden = o?.showNames === false;
+  const toggleNames = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (settings)
+      saveSettings({
+        ...settings,
+        overlay: { ...settings.overlay, showNames: namesHidden },
+      });
+  };
+
   const enc = update?.snapshot.encounter;
   const player = update?.snapshot.player;
   const attackers = enc?.attackers ?? [];
@@ -403,10 +429,11 @@ export default function Overlay() {
             type="button"
             onMouseDown={noDrag}
             onClick={() => setSelected(null)}
-            className="-ml-1 rounded px-1 text-zinc-300 hover:bg-white/10 hover:text-white"
+            className="-ml-1 flex min-w-0 rounded px-1 text-zinc-300 hover:bg-white/10 hover:text-white"
             title="Back to the party"
           >
-            ‹ {drilled.name}
+            <span className="mr-1">‹</span>
+            <Name name={drilled.name} hidden={namesHidden} />
           </button>
         ) : (
           <span className="flex items-center gap-1.5">
@@ -425,7 +452,7 @@ export default function Overlay() {
         {player ? (
           <span className="flex min-w-0 items-center gap-1 font-medium text-zinc-200">
             {player.class && <ClassIcon cls={player.class} level={player.level} />}
-            <span className="truncate">{player.name ?? player.class}</span>
+            {player.name ? <Name name={player.name} hidden={namesHidden} /> : <span className="truncate">{player.class}</span>}
           </span>
         ) : (
           update?.status.running && (
@@ -449,6 +476,18 @@ export default function Overlay() {
           className="rounded p-0.5 text-zinc-500 transition-colors hover:text-zinc-200"
         >
           <ResetIcon />
+        </button>
+        <button
+          type="button"
+          onMouseDown={noDrag}
+          onDoubleClick={noDrag}
+          onClick={toggleNames}
+          title={namesHidden ? "Names hidden: click to show" : "Click to blur character names"}
+          className={`rounded p-0.5 transition-colors ${
+            namesHidden ? "text-crit hover:text-amber-300" : "text-zinc-500 hover:text-zinc-200"
+          }`}
+        >
+          <EyeIcon open={!namesHidden} />
         </button>
         <button
           type="button"
@@ -499,7 +538,7 @@ export default function Overlay() {
               left={
                 <span className="flex items-center gap-1.5">
                   {a.class && <ClassIcon cls={a.class} level={a.level} />}
-                  <span className="truncate">{a.name}</span>
+                  <Name name={a.name} hidden={namesHidden} />
                 </span>
               }
               onClick={() => setSelected(a.id)}

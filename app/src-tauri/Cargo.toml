@@ -1,6 +1,6 @@
 [package]
 name = "dso-dps-meter"
-version = "0.5.20"
+version = "0.5.21"
 description = "Passive DPS meter for Drakensang Online"
 license = "MIT"
 edition = "2024"

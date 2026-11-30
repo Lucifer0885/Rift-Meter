@@ -30,16 +30,18 @@ const ELEMENT_COLORS: Record<string, string> = {
   Lightning: "#f5e27a",
   Poison: "#5fc95a",
   Andermagic: "#a77bf3",
+  NetherMagic: "#e0529c",
   Physical: "#f4f4f5",
 };
 export const elementColor = (name: string) => ELEMENT_COLORS[name] ?? "#a1a1aa";
 
-/** Default class colors: Ranger green, Spellweaver (mage) blue, Steam Mechanicus (dwarf) gray, Dragonknight red-orange. */
+/** Default class colors: Ranger green, Spellweaver (mage) blue, Steam Mechanicus (dwarf) gray, Dragonknight red-orange, Soulweaver purple. */
 export const DEFAULT_CLASS_COLORS: Record<string, string> = {
   Ranger: "#3fae55",
   Spellweaver: "#3b7ff0",
   "Steam Mechanicus": "#8b9099",
   Dragonknight: "#e8562a",
+  Soulweaver: "#9a5be0",
 };
 export const CLASSES = Object.keys(DEFAULT_CLASS_COLORS);
 
