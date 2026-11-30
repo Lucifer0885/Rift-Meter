@@ -618,8 +618,11 @@ pub fn find_names(msg: &[u8]) -> Vec<PlayerInfo> {
     out
 }
 
-/// minion_talent_frostnova_circle -> "Frostnova circle"
+/// The game's name, else minion_talent_frostnova_circle -> "Frostnova circle"
 pub fn summon_name(template: &str) -> String {
+    if let Some(name) = game_name(template) {
+        return name.to_string();
+    }
     let t = template.strip_suffix("_scale").unwrap_or(template);
     let parts: Vec<&str> = t
         .split('_')
@@ -959,23 +962,9 @@ pub fn effect_skills(element: &str) -> &'static [&'static str] {
     }
 }
 
-/// In-game names of mercenaries, by spawn template (`mercenary_ancient_watcher`).
-const MERCENARIES: &[(&str, &str)] = &[
-    ("viridis", "Viridis the Sylvan Treant"),
-    ("ember_knight_kain", "Ember Knight Kain"),
-    ("divine_wanderer", "Sacred Expedition"),
-    ("ancient_watcher", "Blade Sentinel"),
-    ("shadow_stalker", "Twilight Wrath"),
-];
-
 /// Display name of a mercenary spawn template; unknown mercenaries get a cleaned-up template name.
 pub fn mercenary_name(template: &str) -> Option<String> {
-    let key = template.strip_prefix("mercenary_")?;
-    let key = key.strip_suffix("_scale").unwrap_or(key);
-    Some(match MERCENARIES.iter().find(|(k, _)| *k == key) {
-        Some((_, name)) => name.to_string(),
-        None => summon_name(template),
-    })
+    template.starts_with("mercenary_").then(|| summon_name(template))
 }
 
 /// Summons that belong to a skill, so their damage is shown under it.
@@ -1014,10 +1003,28 @@ pub fn summon_skill(template: &str) -> Option<&'static str> {
     .map(|(_, v)| *v)
 }
 
+/// Template id -> the name the English client shows (made by tools/monster_names.py).
+static MONSTER_NAMES: LazyLock<std::collections::HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| include_str!("monster_names.tsv").lines().filter_map(|l| l.split_once('\t')).collect());
+
+/// The game's own English name; None for templates it doesn't name (invisible helpers) or newer
+/// than the table.
+pub fn game_name(template: &str) -> Option<&'static str> {
+    let names = &*MONSTER_NAMES;
+    names
+        .get(template)
+        .or_else(|| names.get(template.strip_suffix("_scale")?))
+        .copied()
+}
+
+/// A monster's name: the game's, else made readable from its template id:
 /// a0301_normal_g_gen_thing_swamp_scale -> "thing swamp",
 /// c2303_miniboss_medusa_05_scale -> "miniboss medusa",
 /// boss_medusa_normal_add_gorgon_scale -> "boss medusa add gorgon"
 pub fn pretty_name(template: &str) -> String {
+    if let Some(name) = game_name(template) {
+        return name.to_string();
+    }
     let t = template.strip_suffix("_scale").unwrap_or(template);
     let mut parts: Vec<&str> = t.split('_').collect();
     if let Some(i) = parts.iter().position(|p| *p == "gen") {

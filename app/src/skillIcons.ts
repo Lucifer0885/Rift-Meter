@@ -20,6 +20,7 @@ const NAMED_ICONS: Record<string, string> = {
   'Sacred Expedition': 'divine-wanderer',
   'Blade Sentinel': 'ancient-watcher',
   'Twilight Wrath': 'shadow-stalker',
+  'Twilight Wraith': 'shadow-stalker',
   'Jewel of Glacial Fang': 'jewel-buff-snow-wolf',
   'Jewel of Eternal Scorn': 'jewel-eternal-scorn',
   "Agathon's Guard": 'agathon-guard',

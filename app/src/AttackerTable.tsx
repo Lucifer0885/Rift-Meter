@@ -1,4 +1,4 @@
-import { classColor, elementColor, fmt, fmtFull, fmtTime, pct } from './format'
+import { classColor, elementColor, fmt, fmtFull, fmtTime, mobName, pct } from './format'
 import { classIcon, skillIcon } from './skillIcons'
 import { DeathCount } from './ui'
 import type { AttackerView, ElementView, EncounterView, SourceView } from './types'
@@ -43,7 +43,7 @@ function DeathList({ enc }: { enc: EncounterView }) {
               {d.name}
             </span>
             <span className="min-w-0 truncate text-zinc-400">
-              {d.by ? <span className="text-zinc-200 capitalize">{d.by}</span> : 'cause unknown'}
+              {d.by ? <span className="text-zinc-200">{mobName(d.by)}</span> : 'cause unknown'}
               {d.damage !== null && (
                 <span title={fmtFull(d.damage)}>
                   {' '}hit for {fmt(d.damage)}

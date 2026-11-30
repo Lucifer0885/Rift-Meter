@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { api, useSavedFights, useSettings, useUpdate } from './api'
-import { CLASSES, DEFAULT_CLASS_COLORS, clock, fmt, fmtFull, fmtTime, pct } from './format'
+import { CLASSES, DEFAULT_CLASS_COLORS, clock, fmt, fmtFull, fmtTime, pct, mobName } from './format'
 import { RANKS, type CaptureStatus, type DeviceInfo, type EncounterView, type Settings, type Update } from './types'
 import { AttackerTable } from './AttackerTable'
 import { TitleBar } from './TitleBar'
@@ -198,7 +198,7 @@ function LiveTab({
               {enc.targets.map((t) => (
                 <li key={t.name + t.rank} className="flex items-center gap-2">
                   {rankBadge(t.rank)}
-                  <span className="truncate">{t.name}</span>
+                  <span className="truncate">{mobName(t.name)}</span>
                   <span className="tabular ml-auto text-zinc-400">{fmt(t.damage)}</span>
                 </li>
               ))}
@@ -221,7 +221,7 @@ function LiveTab({
                   <td className="py-1.5 pl-4 text-zinc-400">{h.isMe ? 'You' : `Player ${(h.owner & 0xffff).toString(16)}`}</td>
                   <td className="py-1.5">→</td>
                   <td className="py-1.5">
-                    <span className="mr-2">{h.targetName}</span>
+                    <span className="mr-2">{mobName(h.targetName)}</span>
                     {rankBadge(h.targetRank)}
                   </td>
                   <td className="py-1.5 text-right text-xs text-zinc-500">{h.counted ? '' : 'filtered out'}</td>
@@ -304,7 +304,7 @@ function HistoryTab({ settings }: { settings: Settings | null }) {
                   <span className="w-28 shrink-0 font-medium">{me ? fmt(me.damage / e.duration) : '—'} DPS</span>
                   <span className="w-24 shrink-0 text-zinc-400">{fmt(e.total)} total</span>
                   <span className="w-20 shrink-0 text-crit">{me ? pct(me.critRate) : ''} crit</span>
-                  <span className="truncate text-zinc-400 capitalize">{mainTarget(e)?.name ?? e.killed}</span>
+                  <span className="truncate text-zinc-400">{mobName(mainTarget(e)?.name ?? e.killed ?? '')}</span>
                   {mainTarget(e) && rankBadge(mainTarget(e)!.rank)}
                   {e.killed && <span className="shrink-0 text-xs text-emerald-400">killed</span>}
                 </button>

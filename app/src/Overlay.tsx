@@ -2,7 +2,7 @@ import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { APP_NAME, APP_VERSION, Logo } from "./brand";
 import { useEffect, useRef, useState } from "react";
 import { api, useSettings, useUpdate } from "./api";
-import { classColor, elementColor, randomRowColor, fmt, fmtFull, fmtTime, pct } from "./format";
+import { classColor, elementColor, randomRowColor, fmt, fmtFull, fmtTime, pct, mobName } from "./format";
 import { classIcon, skillIcon } from "./skillIcons";
 import { DeathCount } from "./ui";
 import type {
@@ -160,8 +160,8 @@ function HpBlock({ t, o }: { t: TargetHpView; o: OverlaySettings }) {
       {(o.showHpName || o.showHpNumbers || o.showHpPct) && (
         <div className="flex items-baseline gap-2 text-[11px]">
           {o.showHpName && (
-            <span className="truncate font-semibold capitalize text-zinc-100">
-              {t.name}
+            <span className="truncate font-semibold text-zinc-100">
+              {mobName(t.name)}
             </span>
           )}
           <span className="tabular ml-auto shrink-0 text-zinc-400">

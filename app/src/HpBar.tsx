@@ -1,4 +1,4 @@
-import { fmt, fmtTime } from './format'
+import { fmt, fmtTime, mobName } from './format'
 import type { TargetHpView } from './types'
 
 function barColor(pct: number) {
@@ -12,8 +12,8 @@ export function HpBar({ t, compact }: { t: TargetHpView; compact?: boolean }) {
   return (
     <div>
       <div className={`flex items-baseline justify-between gap-2 ${compact ? 'text-[11px]' : 'text-sm'}`}>
-        <span className="truncate font-semibold capitalize">
-          {t.name} <span className="font-normal text-zinc-400">({t.rank})</span>
+        <span className="truncate font-semibold">
+          {mobName(t.name)} <span className="font-normal text-zinc-400">({t.rank})</span>
         </span>
         <span className="tabular shrink-0 text-zinc-300">
           {t.dead ? 'Dead' : `${(t.pct * 100).toFixed(1)}%`}

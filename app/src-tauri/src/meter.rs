@@ -1753,6 +1753,18 @@ mod tests {
     }
 
     #[test]
+    fn game_names() {
+        use crate::decode::game_name;
+        assert_eq!(pretty_name("boss_grimmag"), "Grimmag the Risen");
+        assert_eq!(pretty_name("a0301_normal_g_gen_thing_swamp_scale"), "Poisonous Swamp Slime");
+        assert_eq!(mercenary_name("mercenary_shadow_stalker").as_deref(), Some("Twilight Wraith"));
+        // Not named by the game, or not in the table: readable from the template.
+        assert_eq!(game_name("boss_grimmag_add_flametwister"), None);
+        assert_eq!(pretty_name("boss_grimmag_add_flametwister"), "boss grimmag add flametwister");
+        assert_eq!(pretty_name("a0301_normal_g_gen_brand_new_thing_scale"), "brand new thing");
+    }
+
+    #[test]
     fn player_deaths() {
         let mut m = Meter::new();
         m.on_player(PlayerInfo { id: DK, name: "Me".into(), class: None, level: None });

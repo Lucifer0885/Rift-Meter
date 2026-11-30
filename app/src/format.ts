@@ -58,3 +58,6 @@ export function randomRowColor(id: number, fightStart: number): string {
   h = Math.imul(h ^ (h >>> 16), 0x45d9f3b) >>> 0;
   return `hsl(${h % 360} 65% 55%)`;
 }
+
+/** Names made from template ids (no game name known) start in lowercase: "boss gorga" -> "Boss Gorga". */
+export const mobName = (n: string) => (/^[a-z]/.test(n) ? n.replace(/(^|\s)\S/g, (c) => c.toUpperCase()) : n)
