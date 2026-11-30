@@ -93,6 +93,8 @@ pub struct Settings {
     pub ranks: Vec<String>,
     /// When a rank filter is set, also count targets whose rank is unknown.
     pub include_unknown: bool,
+    /// The Live page's "best on bosses" tip was closed.
+    pub hide_boss_tip: bool,
     /// Write every finished fight to a JSON file.
     pub save_fights: bool,
     /// Folder for saved fights; None = the app's data folder.
@@ -113,6 +115,7 @@ impl Default for Settings {
             stop_on_boss_kill: true,
             ranks: Vec::new(),
             include_unknown: false,
+            hide_boss_tip: false,
             save_fights: true,
             history_dir: None,
             min_saved_fight: 10.0,

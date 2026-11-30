@@ -1,5 +1,21 @@
 import type { ReactNode } from 'react'
 
+/** Skull and how often a player died; nothing at 0. */
+export function DeathCount({ n }: { n: number }) {
+  if (n === 0) return null
+  return (
+    <span
+      className="tabular inline-flex shrink-0 items-center gap-0.5 text-xs font-semibold text-red-400"
+      title={n === 1 ? 'Died once' : `Died ${n} times`}
+    >
+      <svg viewBox="0 0 16 16" className="h-3 w-3" fill="currentColor" fillRule="evenodd">
+        <path d="M8 1a6 6 0 0 0-6 6c0 2 .9 3.5 2.5 4.4V14a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-2.6C13.1 10.5 14 9 14 7a6 6 0 0 0-6-6ZM5.7 6a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm4.6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z" />
+      </svg>
+      {n}
+    </span>
+  )
+}
+
 export function Card({ title, children, right }: { title?: string; children: ReactNode; right?: ReactNode }) {
   return (
     <section className="rounded-lg border border-white/5 bg-white/3 p-4">

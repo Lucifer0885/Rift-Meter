@@ -42,6 +42,8 @@ export interface Settings {
   overlayHotkey: string | null
   ranks: string[]
   includeUnknown: boolean
+  /** The Live page's "best on bosses" tip was closed. */
+  hideBossTip: boolean
   overlay: OverlaySettings
 }
 
@@ -98,6 +100,21 @@ export interface HistoryDirInfo {
   defaultPath: string
 }
 
+export interface DeathView {
+  /** Seconds into the fight. */
+  time: number
+  player: number
+  name: string
+  isMe: boolean
+  class?: string | null
+  /** What landed the last hit; null if unknown. */
+  by: string | null
+  damage: number | null
+  element: string | null
+  /** Seconds spent dead; null if not revived during the fight. */
+  downFor: number | null
+}
+
 export interface EncounterView {
   start: number
   duration: number
@@ -106,6 +123,7 @@ export interface EncounterView {
   total: number
   attackers: AttackerView[]
   targets: TargetView[]
+  deaths: DeathView[]
 }
 
 export interface HitView {

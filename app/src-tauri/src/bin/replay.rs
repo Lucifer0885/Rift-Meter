@@ -97,6 +97,9 @@ fn main() {
                 println!("      {:<22} casts={:>3} dmg={:>12} hits={:>4} crit={:.0}% share={:.1}% {}", s.name, s.casts, s.damage, s.hits, s.crit_rate * 100.0, s.share * 100.0, el.join(" "));
             }
         }
+        for d in &e.deaths {
+            println!("    died {:.1}s {} by {:?} dmg={:?} {:?} down={:?}", d.time, d.name, d.by, d.damage, d.element, d.down_for);
+        }
         for t in &e.targets {
             println!("    vs {} [{}] {}", t.name, t.rank, t.damage);
         }

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, useSettings, useUpdate } from "./api";
 import { classColor, elementColor, randomRowColor, fmt, fmtFull, fmtTime, pct } from "./format";
 import { classIcon, skillIcon } from "./skillIcons";
+import { DeathCount } from "./ui";
 import type {
   AttackerView,
   ElementView,
@@ -398,6 +399,16 @@ export default function Overlay() {
   const me = attackers.find((a) => a.isMe) ?? attackers[0];
   const party = !!o?.partyMode;
   // Party view drills into one character when its row is clicked.
+  const deaths = (id: number) => enc?.deaths.filter((d) => d.player === id).length ?? 0;
+  // Past the row limit, a row with deaths replaces the lowest row without any (never yours).
+  const rows = attackers.slice(0, o?.maxRows);
+  for (const a of attackers.slice(rows.length)) {
+    if (deaths(a.id) === 0) continue;
+    const i = rows.findLastIndex((r) => !r.isMe && deaths(r.id) === 0);
+    if (i < 0) break;
+    rows.splice(i, 1);
+    rows.push(a);
+  }
   const drilled =
     party && selected !== null
       ? attackers.find((a) => a.id === selected)
@@ -434,6 +445,9 @@ export default function Overlay() {
           >
             <span className="mr-1">‹</span>
             <Name name={drilled.name} hidden={namesHidden} />
+            <span className="ml-1">
+              <DeathCount n={deaths(drilled.id)} />
+            </span>
           </button>
         ) : (
           <span className="flex items-center gap-1.5">
@@ -453,6 +467,8 @@ export default function Overlay() {
           <span className="flex min-w-0 items-center gap-1 font-medium text-zinc-200">
             {player.class && <ClassIcon cls={player.class} level={player.level} />}
             {player.name ? <Name name={player.name} hidden={namesHidden} /> : <span className="truncate">{player.class}</span>}
+            {/* The party list shows it on your row. */}
+            {!party && me?.isMe && <DeathCount n={deaths(me.id)} />}
           </span>
         ) : (
           update?.status.running && (
@@ -529,16 +545,17 @@ export default function Overlay() {
               {o.showShare && <span className={`${PARTY_COLS.share} text-right`}>Share</span>}
             </span>
           </div>
-          {attackers.slice(0, o.maxRows).map((a, i) => (
+          {rows.map((a) => (
             <BarRow
               key={a.id}
-              color={color(a, i)}
+              color={color(a, attackers.indexOf(a))}
               highlight={a.isMe && attackers.length > 1}
               fill={a.damage / (attackers[0].damage || 1)}
               left={
                 <span className="flex items-center gap-1.5">
                   {a.class && <ClassIcon cls={a.class} level={a.level} />}
                   <Name name={a.name} hidden={namesHidden} />
+                  <DeathCount n={deaths(a.id)} />
                 </span>
               }
               onClick={() => setSelected(a.id)}

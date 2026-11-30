@@ -1,5 +1,6 @@
-import { classColor, elementColor, fmt, fmtFull, pct } from './format'
+import { classColor, elementColor, fmt, fmtFull, fmtTime, pct } from './format'
 import { classIcon, skillIcon } from './skillIcons'
+import { DeathCount } from './ui'
 import type { AttackerView, ElementView, EncounterView, SourceView } from './types'
 
 /** Number columns after the name, shared by the header and every row so they line up. */
@@ -21,10 +22,42 @@ export function AttackerTable({ enc, classColors }: { enc: EncounterView; classC
       </div>
       <div className="space-y-3">
         {enc.attackers.map((a) => (
-          <AttackerBlock key={a.id} a={a} top={top} single={enc.attackers.length === 1} classColors={classColors} />
+          <AttackerBlock key={a.id} a={a} top={top} single={enc.attackers.length === 1} classColors={classColors} deaths={enc.deaths.filter((d) => d.player === a.id).length} />
         ))}
       </div>
+      {enc.deaths.length > 0 && <DeathList enc={enc} />}
     </div>
+  )
+}
+
+/** Every death of the fight: when, who, the hit that did it, and how long until the revive. */
+function DeathList({ enc }: { enc: EncounterView }) {
+  return (
+    <section className="mt-3 rounded-lg border border-white/5 bg-white/2 px-3 py-2">
+      <div className="mb-1 text-[11px] font-medium tracking-wide text-zinc-500 uppercase">Deaths</div>
+      <ul className="space-y-1">
+        {enc.deaths.map((d, i) => (
+          <li key={i} className="flex items-baseline gap-3">
+            <span className="w-12 shrink-0 text-zinc-500">{fmtTime(d.time)}</span>
+            <span className={`max-w-40 shrink-0 truncate font-semibold ${d.isMe ? 'text-me' : 'text-zinc-100'}`} title={d.name}>
+              {d.name}
+            </span>
+            <span className="min-w-0 truncate text-zinc-400">
+              {d.by ? <span className="text-zinc-200 capitalize">{d.by}</span> : 'cause unknown'}
+              {d.damage !== null && (
+                <span title={fmtFull(d.damage)}>
+                  {' '}hit for {fmt(d.damage)}
+                </span>
+              )}
+              {d.element && <span style={{ color: elementColor(d.element) }}> {d.element}</span>}
+            </span>
+            <span className="ml-auto shrink-0 text-xs text-zinc-500">
+              {d.downFor !== null ? `dead ${Math.round(d.downFor)}s` : 'not revived'}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -33,10 +66,12 @@ function AttackerBlock({
   top,
   single,
   classColors,
+  deaths,
 }: {
   a: AttackerView
   top: number
   single: boolean
+  deaths: number
   classColors?: Record<string, string>
 }) {
   const dealt = a.sources.filter((s) => s.damage > 0)
@@ -58,10 +93,11 @@ function AttackerBlock({
           <div className={`truncate font-semibold ${a.isMe ? 'text-me' : 'text-zinc-100'}`} title={a.name}>
             {a.name}
           </div>
-          {(a.class || uses > 0) && (
+          {(a.class || uses > 0 || deaths > 0) && (
             <div className="mt-1 flex items-center gap-2">
               {a.class && <ClassBadge cls={a.class} level={a.level} color={classColor(a.class, classColors)} />}
               {uses > 0 && <span className="shrink-0 text-xs text-zinc-500">{uses} casts</span>}
+              <DeathCount n={deaths} />
             </div>
           )}
         </div>

@@ -200,12 +200,34 @@ struct Encounter {
     targets: HashMap<(String, String), u64>, // (name, rank) -> damage
     /// Boss killed: (time, name). The timer stops there.
     killed: Option<(f64, String)>,
+    deaths: Vec<Death>,
     /// Already handed out by `take_finished` (written to disk).
     saved: bool,
     /// Set when the fight ends: who you were and the attackers' names and classes then. A zone
     /// change forgets names, and old fights are shown again later.
     frozen: Option<Frozen>,
 }
+
+/// A player died (at `time`); back up at `revived`.
+#[derive(Clone)]
+struct Death {
+    time: f64,
+    player: u32,
+    blow: Option<Blow>,
+    revived: Option<f64>,
+}
+
+/// A hit that brought a player to 0 HP. Second Chance can still save them.
+#[derive(Clone)]
+struct Blow {
+    time: f64,
+    by: Option<String>,
+    damage: u32,
+    element: Option<String>,
+}
+
+/// The server reports a death one tick (~40 ms) after the hit that caused it.
+const BLOW_WINDOW: f64 = 0.3;
 
 #[derive(Clone)]
 struct Frozen {
@@ -276,6 +298,23 @@ pub struct TargetView {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct DeathView {
+    /// Seconds into the fight.
+    pub time: f64,
+    pub player: u32,
+    pub name: String,
+    pub is_me: bool,
+    pub class: Option<String>,
+    /// What landed the last hit; None if unknown (some damage over time, falls).
+    pub by: Option<String>,
+    pub damage: Option<u32>,
+    pub element: Option<String>,
+    /// Seconds spent dead; None if not revived during the fight.
+    pub down_for: Option<f64>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct EncounterView {
     pub start: f64,
     pub duration: f64,
@@ -285,6 +324,7 @@ pub struct EncounterView {
     pub total: u64,
     pub attackers: Vec<AttackerView>,
     pub targets: Vec<TargetView>,
+    pub deaths: Vec<DeathView>,
 }
 
 #[derive(Clone, Serialize)]
@@ -435,6 +475,10 @@ pub struct Meter {
     talent_bomb_hits: std::cell::RefCell<VecDeque<(f64, u32)>>,
     rain_ticks: std::cell::RefCell<VecDeque<RainTick>>,
     soul_ticks: std::cell::RefCell<VecDeque<SoulTick>>,
+    /// Last hit that brought each player to 0 HP.
+    blows: HashMap<u32, Blow>,
+    /// Players dead right now.
+    dead: std::collections::HashSet<u32>,
     recent: VecDeque<HitView>,
     targets: HashMap<u32, TargetState>,
     /// Every hit decoded so far, counted or not.
@@ -474,6 +518,8 @@ impl Meter {
             talent_bomb_hits: Default::default(),
             rain_ticks: Default::default(),
             soul_ticks: Default::default(),
+            blows: HashMap::new(),
+            dead: Default::default(),
             recent: VecDeque::new(),
             targets: HashMap::new(),
             hits_seen: 0,
@@ -919,6 +965,8 @@ impl Meter {
         self.classes.clear();
         self.party_casts.clear();
         self.targets.clear();
+        self.blows.clear();
+        self.dead.clear();
         self.me_votes.clear();
         self.me_known = None;
         self.pending_effects.clear();
@@ -1036,8 +1084,56 @@ impl Meter {
         self.entities.get(&id).is_some_and(|(tpl, _)| tpl.starts_with("mercenary_") || tpl.starts_with("minion_"))
     }
 
+    /// Remember a hit that brought a player to 0 HP, in case they die of it.
+    fn note_blow(&mut self, t: f64, hit: &Hit) {
+        if hit.target_hp != 0 || !self.may_be_player(hit.victim) || self.dead.contains(&hit.victim) {
+            return;
+        }
+        // Unseen monsters land here too; they never get a health record.
+        self.blows.retain(|_, b| (t - b.time).abs() <= BLOW_WINDOW);
+        let by = [hit.attacker, hit.owner].into_iter().find_map(|id| {
+            if id == 0 {
+                return None;
+            }
+            match self.entities.get(&id) {
+                Some((template, _)) => Some(pretty_name(template)),
+                None => self.names.get(&id).cloned(),
+            }
+        });
+        self.blows.insert(hit.victim, Blow { time: t, by, damage: hit.damage, element: hit.element.clone() });
+    }
+
+    /// Not a known monster or summon. Health records only come for players (84 of 84 in the
+    /// captures of the current client), also before we've seen their name.
+    fn may_be_player(&self, id: u32) -> bool {
+        id != 0 && !self.entities.contains_key(&id)
+    }
+
+    /// A player's health changed (decode::find_health): 0 = died, above 0 = alive.
+    pub fn on_health(&mut self, t: f64, id: u32, hp: u32) {
+        if hp > 0 {
+            // Keeps the blow: a health record from just before the hit can share its message.
+            if self.dead.remove(&id) {
+                if let Some(d) = self.encounter.as_mut().and_then(|e| e.deaths.iter_mut().rev().find(|d| d.player == id)) {
+                    d.revived.get_or_insert(t);
+                }
+            }
+            return;
+        }
+        if !self.may_be_player(id) || !self.dead.insert(id) {
+            return;
+        }
+        let blow = self.blows.remove(&id).filter(|b| t - b.time <= BLOW_WINDOW);
+        let idle = self.idle_timeout;
+        if let Some(e) = self.encounter.as_mut().filter(|e| !e.saved && e.killed.is_none() && t - e.last <= idle) {
+            let time = blow.as_ref().map_or(t, |b| b.time);
+            e.deaths.push(Death { time, player: id, blow, revived: None });
+        }
+    }
+
     pub fn on_hit(&mut self, t: f64, hit: Hit) {
         let me_before = self.me();
+        self.note_blow(t, &hit);
         self.on_hit_inner(t, hit);
         // You turned out to be someone else (the first vote came from another player's hit right
         // after your cast, then your burns piled onto it): move what was counted as yours.
@@ -1240,7 +1336,7 @@ impl Meter {
                 }
             }
             let assumed = me.and_then(|m| attackers.get(&m).cloned().map(|a| (m, a))).into_iter().collect();
-            self.encounter = Some(Encounter { start: t, last: t, attackers, assumed, targets: HashMap::new(), killed: None, saved: false, frozen: None });
+            self.encounter = Some(Encounter { start: t, last: t, attackers, assumed, targets: HashMap::new(), killed: None, deaths: Vec::new(), saved: false, frozen: None });
         }
         if me == Some(who) && hit.attacker != hit.owner {
             if let Some(m) = self.entities.get(&hit.attacker).and_then(|(tpl, _)| mercenary_name(tpl)) {
@@ -1286,6 +1382,7 @@ impl Meter {
             let labels = e
                 .attackers
                 .keys()
+                .chain(e.deaths.iter().map(|d| &d.player))
                 .map(|id| {
                     let (class, level) = self.player_class(*id, me == Some(*id));
                     (*id, (self.player_name(*id), class, level))
@@ -1350,10 +1447,16 @@ impl Meter {
                 (self.player_name(id), class, level)
             }
         };
+        // Players who died get a row even if they dealt no damage.
+        let none = AttackerStats::default();
+        let mut died: Vec<u32> = e.deaths.iter().map(|d| d.player).filter(|id| !e.attackers.contains_key(id)).collect();
+        died.sort();
+        died.dedup();
         let mut attackers: Vec<AttackerView> = e
             .attackers
             .iter()
-            .filter(|(_, a)| a.total.hits > 0)
+            .filter(|(id, a)| a.total.hits > 0 || e.deaths.iter().any(|d| d.player == **id))
+            .chain(died.iter().map(|id| (id, &none)))
             .map(|(id, a)| {
                 let empty = Tally::default();
                 let mut names: Vec<&String> = a.sources.keys().chain(a.casts.keys()).collect();
@@ -1404,7 +1507,26 @@ impl Meter {
             .map(|((name, rank), dmg)| TargetView { name: name.clone(), rank: rank.clone(), damage: *dmg })
             .collect();
         targets.sort_by(|a, b| b.damage.cmp(&a.damage));
-        EncounterView { start: e.start, duration, over, killed: e.killed.as_ref().map(|k| k.1.clone()), total, attackers, targets }
+        let deaths = e
+            .deaths
+            .iter()
+            .map(|d| {
+                let (name, class, _) = label(d.player);
+                let blow = d.blow.as_ref();
+                DeathView {
+                    time: (d.time - e.start).max(0.0),
+                    player: d.player,
+                    name,
+                    is_me: me == Some(d.player),
+                    class,
+                    by: blow.and_then(|b| b.by.clone()),
+                    damage: blow.map(|b| b.damage),
+                    element: blow.and_then(|b| b.element.clone()),
+                    down_for: d.revived.map(|r| r - d.time),
+                }
+            })
+            .collect();
+        EncounterView { start: e.start, duration, over, killed: e.killed.as_ref().map(|k| k.1.clone()), total, attackers, targets, deaths }
     }
 
     fn target_view(&self, id: u32, ts: &TargetState, now: f64) -> TargetHpView {
@@ -1486,6 +1608,7 @@ mod tests {
             attacker: owner,
             owner,
             target: 0,
+            victim: 0,
             crit: false,
             target_hp: 1,
             target_max_hp: 1000,
@@ -1627,6 +1750,52 @@ mod tests {
         m.casts.push_back((103.8, BONE_PRISON));
         m.on_effect_marker(104.62, "Bone Prison");
         assert_eq!(m.area_source(104.685, &area(DK, 24_684, "Physical"), true), "Bone Prison");
+    }
+
+    #[test]
+    fn player_deaths() {
+        let mut m = Meter::new();
+        m.on_player(PlayerInfo { id: DK, name: "Me".into(), class: None, level: None });
+        m.on_player(PlayerInfo { id: DWARF, name: "Friend".into(), class: None, level: None });
+        m.on_spawn(99.0, Spawn { id: 0x10077, template: "boss_grimmag".into(), rank: "Rank_boss".into() });
+        // Outside a fight: not listed.
+        m.on_health(99.5, DK, 0);
+        m.on_health(99.8, DK, 500);
+        m.on_hit(100.0, Hit { attacker: DK, owner: DK, target: 0x10077, target_hp: 900, ..area(DK, 10, "Fire") });
+        let blow = |victim, damage| Hit { attacker: 0x10077, owner: 0x10077, victim, target: victim, target_hp: 0, effect: false, ..area(DK, damage, "Fire") };
+        // Saved by Second Chance: no death.
+        m.on_hit(101.0, blow(DK, 50));
+        m.on_health(101.0, DK, 75);
+        // Dies (reported twice), then revived.
+        m.on_hit(103.0, blow(DK, 60));
+        m.on_health(103.0, DK, 55);
+        m.on_health(103.04, DK, 0);
+        m.on_health(103.1, DK, 0);
+        m.on_health(108.0, DK, 400);
+        // Someone else, cause unknown. A monster at 0 is not a player.
+        m.on_health(109.0, DWARF, 0);
+        m.on_health(109.0, 0x10077, 0);
+        // A player we have no name for yet.
+        m.on_hit(109.4, blow(0x10099, 70));
+        m.on_health(109.5, 0x10099, 0);
+        let enc = m.snapshot(110.0).encounter.unwrap();
+        let d = enc.deaths;
+        assert_eq!(d.len(), 3);
+        assert_eq!((d[2].name.as_str(), d[2].damage), ("Player 0099", Some(70)));
+        // Both died without dealing damage: a row each, after yours.
+        assert_eq!(enc.attackers.iter().map(|a| a.damage).collect::<Vec<_>>(), [10, 0, 0]);
+        assert_eq!((enc.attackers[1].dps, enc.attackers[1].share, enc.attackers[1].crit_rate), (0.0, 0.0, 0.0));
+        // The name arrives: row and death get it.
+        m.on_player(PlayerInfo { id: 0x10099, name: "Late".into(), class: None, level: None });
+        let enc = m.snapshot(110.0).encounter.unwrap();
+        assert_eq!(enc.deaths[2].name, "Late");
+        assert!(enc.attackers.iter().any(|a| a.name == "Late"));
+        assert_eq!((d[0].time, d[0].name.as_str(), d[0].damage, d[0].down_for), (3.0, "Me", Some(60), Some(5.0)));
+        assert!(d[0].by.as_deref().is_some_and(|b| b.to_lowercase().contains("grimmag")));
+        assert_eq!((d[1].name.as_str(), d[1].by.as_deref(), d[1].down_for), ("Friend", None, None));
+        // A new zone forgets names; the finished fight keeps them.
+        m.on_zone_change();
+        assert_eq!(m.snapshot(111.0).history[0].deaths[1].name, "Friend");
     }
 
     #[test]

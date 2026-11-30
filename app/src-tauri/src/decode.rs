@@ -129,6 +129,10 @@ pub struct Hit {
     /// 0 = not found in the record (killing blows from summons); the meter then matches the
     /// target by max HP.
     pub target: u32,
+    /// Who was hit, read from its fixed place in direct hit records (0 = not there). Unlike
+    /// `target`, right when several records share a message. Used for player deaths.
+    #[serde(skip)]
+    pub victim: u32,
     pub crit: bool,
     /// Target HP left after this hit (0 = killed).
     pub target_hp: u64,
@@ -173,6 +177,40 @@ pub fn shifted(data: &[u8], k: u32) -> Vec<u8> {
 
 fn le32(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+/// The "<id> ff" 210 bits after a direct hit's damage (every hit in all captures).
+fn victim(x: &[u8], start: usize) -> u32 {
+    let Some(b) = x.get(start + 26..start + 32) else { return 0 };
+    let v: Vec<u8> = b.windows(2).map(|w| (w[0] << 2) | (w[1] >> 6)).collect();
+    if v[4] == 0xff { le32(&v) } else { 0 }
+}
+
+/// A player's health: 7b 00 [u64 hp][f32 resource][0 x4][id] ff. 0 = dead (sent ~40 ms after the
+/// killing hit, not when Second Chance saves them); above 0 again = revived
+/// (captures/2026-11-30_player_deaths.pcapng).
+static HEALTH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s-u)\x7b\x00(.{4})\x00{4}(.{4})\x00{4}(.{2}\x01\x00)\xff").unwrap()
+});
+
+/// (player id, hp) of every player health record, in order.
+pub fn find_health(msg: &[u8]) -> Vec<(u32, u32)> {
+    if msg.len() < 23 || msg[0] != SERVER_BUNDLE || msg.len() > MAX_HIT_MESSAGE {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for k in 0..8 {
+        let x = shifted(msg, k);
+        for c in HEALTH.captures_iter(&x) {
+            let resource = f32::from_bits(le32(&c[2]));
+            if resource == 0.0 || (1.0..100_000.0).contains(&resource) {
+                let bit = c.get(0).unwrap().start() * 8 + k as usize;
+                out.push((bit, le32(&c[3]), le32(&c[1])));
+            }
+        }
+    }
+    out.sort();
+    out.into_iter().map(|(_, id, hp)| (id, hp)).collect()
 }
 
 pub fn find_hits(msg: &[u8]) -> Vec<Hit> {
@@ -225,6 +263,7 @@ pub fn find_hits(msg: &[u8]) -> Vec<Hit> {
                 attacker,
                 owner,
                 target,
+                victim: victim(&x, start),
                 crit: kind & KIND_CRIT != 0,
                 target_hp: hp,
                 target_max_hp: max_hp,
@@ -311,6 +350,7 @@ pub fn find_effect_hits(msg: &[u8]) -> Vec<Hit> {
             attacker: 0,
             owner: 0,
             target: tag.3,
+            victim: tag.3,
             crit,
             target_hp: hp,
             target_max_hp: max,
@@ -344,6 +384,7 @@ pub fn find_effect_hits(msg: &[u8]) -> Vec<Hit> {
             attacker: owner,
             owner,
             target: 0,
+            victim: 0,
             crit,
             target_hp: hp,
             target_max_hp: max,

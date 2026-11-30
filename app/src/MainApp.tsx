@@ -46,7 +46,7 @@ export default function MainApp() {
           ))}
         </nav>
         <main className="min-w-0 flex-1 overflow-y-auto p-5">
-          {tab === 'live' && <LiveTab update={update} settings={settings} />}
+          {tab === 'live' && <LiveTab update={update} settings={settings} save={saveSettings} />}
           {tab === 'history' && <HistoryTab settings={settings} />}
           {settings && tab === 'filters' && <FiltersTab settings={settings} save={saveSettings} />}
           {settings && tab === 'overlay' && <OverlayTab settings={settings} save={saveSettings} />}
@@ -120,7 +120,41 @@ function rankBadge(rank: string) {
   )
 }
 
-function LiveTab({ update, settings }: { update: Update | null; settings: Settings | null }) {
+const BOSS_TIP = 'Riftmeter is most accurate on bosses. Numbers on normal mobs are fine for testing, but hard to compare.'
+const BOSS_RANKS = ['leader', 'boss', 'worldboss']
+
+/** Shown while normal mobs count and there's no boss in the fight, until closed. */
+function BossTip({ settings, save }: { settings: Settings; save: (s: Settings) => void }) {
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-me/30 bg-me/10 px-4 py-2.5 text-sm text-zinc-200">
+      <p className="min-w-0 flex-1">{BOSS_TIP}</p>
+      <span className="shrink-0" title="You can change this on the Filters page">
+        <Button onClick={() => save({ ...settings, ranks: BOSS_RANKS })}>Count bosses only</Button>
+      </span>
+      <button
+        type="button"
+        onClick={() => save({ ...settings, hideBossTip: true })}
+        className="shrink-0 rounded px-1.5 text-lg leading-none text-zinc-400 hover:bg-white/10 hover:text-white"
+        title="Don't show this again"
+        aria-label="Don't show this again"
+      >
+        ×
+      </button>
+    </div>
+  )
+}
+
+function LiveTab({
+  update,
+  settings,
+  save,
+}: {
+  update: Update | null
+  settings: Settings | null
+  save: (s: Settings) => void
+}) {
+  const countsMobs = settings && (settings.ranks.length === 0 || settings.ranks.includes('monster'))
+  const bossFight = update?.snapshot.encounter?.targets.some((t) => BOSS_RANKS.includes(t.rank))
   const enc = update?.snapshot.encounter
   const me = enc?.attackers.find((a) => a.isMe) ?? enc?.attackers[0]
   return (
@@ -141,6 +175,8 @@ function LiveTab({ update, settings }: { update: Update | null; settings: Settin
           sub={enc?.over ? 'next hit starts a new fight' : undefined}
         />
       </div>
+
+      {settings && countsMobs && !settings.hideBossTip && !bossFight && <BossTip settings={settings} save={save} />}
 
       {!enc && (
         <Card>
@@ -377,14 +413,18 @@ function FiltersTab({ settings, save }: { settings: Settings; save: (s: Settings
   return (
     <div className="max-w-xl space-y-4">
       <Card title="Count damage against">
+        <p className="mb-2 text-xs text-zinc-300">{BOSS_TIP}</p>
         <p className="mb-3 text-xs text-zinc-500">
           Nothing selected counts every target. Filtered hits still show in the hit log, greyed out.
         </p>
         <div className="mb-3 flex flex-wrap gap-2">
           <Button onClick={() => preset([])}>Everything</Button>
           <Button onClick={() => preset(['guardian', 'champion', 'leader', 'boss', 'worldboss'])}>Elites and up</Button>
-          <Button onClick={() => preset(['leader', 'boss', 'worldboss'])}>Bosses only</Button>
+          <Button onClick={() => preset(BOSS_RANKS)}>Bosses only</Button>
         </div>
+        <p className="mb-3 text-xs text-zinc-500">
+          Bosses only includes leaders and leaves out the mobs a boss summons. Turn on "Boss adds" to count those too.
+        </p>
         {RANKS.map((r) => (
           <Toggle
             key={r.id}
