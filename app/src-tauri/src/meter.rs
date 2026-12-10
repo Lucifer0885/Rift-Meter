@@ -1,6 +1,6 @@
 //! Encounter bookkeeping: totals, DPS and crit rate per attacker, mob types, history.
 
-use crate::decode::{EFFECT_MARKERS, Hit, PlayerInfo, RelayedCast, Spawn, skill_class, TALENT_PROCS, effect_skills, mercenary_name, skill_element, pretty_name, rank_category, skill_deals_damage, skill_name, summon_name, summon_skill};
+use crate::decode::{anniversary_weapon, EFFECT_MARKERS, Hit, PlayerInfo, RelayedCast, Spawn, skill_class, TALENT_PROCS, effect_skills, mercenary_name, skill_element, pretty_name, rank_category, skill_deals_damage, skill_name, summon_name, summon_skill};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
@@ -96,6 +96,11 @@ const TALENT_BOMB_WINDOW: f64 = 3.5;
 const EXPLOSIVE_SUPPORT: &str = "Explosive Support";
 const BOX_LIGHTNING_WINDOW: f64 = 1.5;
 const MASTER_OF_LIGHTNING: &str = "Master of Lightning";
+/// The anniversary weapons' cross aura: its damage records come with or right after its status
+/// effect on the mob; values repeat for a while (captures/2026-12-10_scepter_swap_strong.pcapng:
+/// 1867 of 1906 records found, 29 of 549 others taken).
+const ANNIVERSARY_WINDOW: f64 = 0.1;
+const ANNIVERSARY_VALUE_KEEP: f64 = 10.0;
 /// Area damage (owner-tagged, no skill) we couldn't place.
 const AREA_SOURCE: &str = "Area damage";
 /// Ids at or above this are made up for targets whose id we never saw.
@@ -461,6 +466,10 @@ pub struct Meter {
     /// Effect auras seen in the last minute: (time, source), see decode::EFFECT_MARKERS. A history,
     /// not just the last time, because held-back effect hits are counted later with their own time.
     effect_markers: VecDeque<(f64, &'static str)>,
+    /// Anniversary weapon cross aura: entity -> (time it was put on, weapon year), and its
+    /// damage values -> (last time, year) for records whose own status didn't come first.
+    anniversary_marks: HashMap<u32, (f64, u16)>,
+    anniversary_damage: std::cell::RefCell<HashMap<u32, (f64, u16)>>,
     /// Master of Fire explosions credited recently: (time, damage). Its hits on every mob have the
     /// same damage, and some land after the aura window.
     fire_explosions: std::cell::RefCell<VecDeque<(f64, u32)>>,
@@ -511,6 +520,8 @@ impl Meter {
             pending_effects: Vec::new(),
             box_explosions: VecDeque::new(),
             effect_markers: VecDeque::new(),
+            anniversary_marks: HashMap::new(),
+            anniversary_damage: std::cell::RefCell::new(HashMap::new()),
             fire_explosions: Default::default(),
             fire_burns: Default::default(),
             talent_bombs: VecDeque::new(),
@@ -754,6 +765,31 @@ impl Meter {
         while self.box_explosions.front().is_some_and(|b| t - b > 60.0) {
             self.box_explosions.pop_front();
         }
+    }
+
+    /// The anniversary weapon's cross aura damaged `entity` (its status effect, sent with the damage).
+    pub fn on_anniversary_effect(&mut self, t: f64, year: u16, entity: u32) {
+        self.anniversary_marks.retain(|_, (mt, _)| t - *mt <= ANNIVERSARY_WINDOW);
+        self.anniversary_marks.insert(entity, (t, year));
+    }
+
+    /// The anniversary weapon, if this effect record is its cross aura: its status effect was just
+    /// put on the target, or the record repeats the damage of one that was (the aura's damage comes
+    /// in a few fixed values, and some records arrive before their status effect).
+    fn anniversary_source(&self, t: f64, hit: &Hit) -> Option<&'static str> {
+        let mut values = self.anniversary_damage.borrow_mut();
+        let year = match self.anniversary_marks.get(&hit.target) {
+            Some(&(mt, year)) if (0.0..=ANNIVERSARY_WINDOW).contains(&(t - mt)) => {
+                values.insert(hit.damage, (t, year));
+                year
+            }
+            _ => match values.get(&hit.damage) {
+                Some(&(vt, year)) if t - vt <= ANNIVERSARY_VALUE_KEEP => year,
+                _ => return None,
+            },
+        };
+        values.retain(|_, (vt, _)| t - *vt <= ANNIVERSARY_VALUE_KEEP);
+        Some(anniversary_weapon(year, self.my_class))
     }
 
     pub fn on_effect_marker(&mut self, t: f64, source: &'static str) {
@@ -1043,6 +1079,9 @@ impl Meter {
             return self.area_source(t, hit, mine);
         }
         if hit.effect {
+            if let Some(weapon) = self.anniversary_source(t, hit) {
+                return weapon.into();
+            }
             return self.effect_source(t, hit.element.as_deref(), hit.damage);
         }
         if hit.attacker != hit.owner {
@@ -1750,6 +1789,38 @@ mod tests {
         m.casts.push_back((103.8, BONE_PRISON));
         m.on_effect_marker(104.62, "Bone Prison");
         assert_eq!(m.area_source(104.685, &area(DK, 24_684, "Physical"), true), "Bone Prison");
+    }
+
+    #[test]
+    fn anniversary_cross() {
+        let mut m = Meter::new();
+        m.my_class = Some("Spellweaver");
+        let fx = |target: u32, damage: u32| Hit {
+            damage,
+            attacker: 0,
+            owner: 0,
+            target,
+            victim: target,
+            crit: true,
+            target_hp: 1_000_000_000,
+            target_max_hp: 2_000_000_000,
+            at: (0, 0),
+            effect: true,
+            element: Some("Ice".into()),
+            echo: false,
+        };
+        // Its status effect on the mob, then the damage record in the same message.
+        m.on_anniversary_effect(100.0, 2026, 0x10014);
+        assert_eq!(m.source_name(100.0, &fx(0x10014, 6_877_484), true), "Riftweaver's Scepter");
+        // Same damage on another mob whose status effect came later: still the cross.
+        assert_eq!(m.source_name(100.5, &fx(0x10015, 6_877_484), true), "Riftweaver's Scepter");
+        // Another value with no status effect: not the cross.
+        assert_ne!(m.source_name(100.5, &fx(0x10016, 1_749_983), true), "Riftweaver's Scepter");
+        // The value is forgotten after a while.
+        assert_ne!(m.source_name(115.0, &fx(0x10016, 6_877_484), true), "Riftweaver's Scepter");
+        m.my_class = Some("Ranger");
+        m.on_anniversary_effect(120.0, 2025, 0x10020);
+        assert_eq!(m.source_name(120.05, &fx(0x10020, 5000), true), "Raging Immortal Dragons");
     }
 
     #[test]

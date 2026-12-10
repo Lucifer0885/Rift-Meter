@@ -63,6 +63,10 @@ static EFFECT: LazyLock<Regex> = LazyLock::new(|| {
 static EFFECT_TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s-u)[\x0a-\x18]\x00Damage(Done|Received)([A-Za-z]*)(..\x01\x00)\xff").unwrap()
 });
+/// A status effect put on an entity: 00 00 [u16 status] [u32 instance] [u32] 19 00 00 00. The
+/// entity's id ends 5 bytes before it, one bit further on (captures/2026-12-10_scepter_swap_strong).
+static STATUS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s-u)\x00\x00(..)(.{4})(.{4})\x19\x00\x00\x00").unwrap());
 /// How far after an effect record its tag string can be.
 const EFFECT_TAG_SEARCH_BITS: usize = 96 * 8;
 static TARGET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s-u)(..\x01\x00)\xff").unwrap());
@@ -393,6 +397,54 @@ pub fn find_effect_hits(msg: &[u8]) -> Vec<Hit> {
             element: Some(kind_element(kind).unwrap_or("Physical").to_string()),
             echo: false,
         });
+    }
+    out
+}
+
+/// Status effects of the 2h anniversary weapons' cross aura, put on every mob it damages
+/// (item_anniversary_2h_weapons_effect*), and the weapons' year. The id is the effect's row in
+/// _Template_StatusEffect (static.db4) minus one, so a game update that adds status effects can
+/// move it: tools/monster_names.py prints the current ids.
+pub const ANNIVERSARY_EFFECTS: &[(u16, u16)] = &[(5084, 2026), (5081, 2025), (5079, 0)];
+
+/// Name of the anniversary weapon of `year` for a class.
+pub fn anniversary_weapon(year: u16, class: Option<&str>) -> &'static str {
+    match (year, class) {
+        (2026, Some("Spellweaver" | "Soulweaver")) => "Riftweaver's Scepter",
+        (2026, Some("Ranger")) => "Rift Longbow",
+        (2026, Some("Dragonknight")) => "Rift Pernach",
+        (2026, Some("Steam Mechanicus")) => "Rift Splitter",
+        (2025, Some("Spellweaver" | "Soulweaver")) => "Grimace of the Immortal Beast",
+        (2025, Some("Ranger")) => "Raging Immortal Dragons",
+        (2025, Some("Dragonknight")) => "Winding Immortal Dragon",
+        (2025, Some("Steam Mechanicus")) => "Roaring Immortal Dragon",
+        _ => "Anniversary weapon",
+    }
+}
+
+/// (year, entity) of every anniversary-weapon aura status effect put on an entity in the message.
+pub fn find_anniversary_effects(msg: &[u8]) -> Vec<(u16, u32)> {
+    let mut out = Vec::new();
+    if msg.len() < 30 || msg[0] != SERVER_BUNDLE || msg.len() > MAX_HIT_MESSAGE {
+        return out;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for k in 0..8 {
+        let x = shifted(msg, k);
+        for c in STATUS.captures_iter(&x) {
+            let id = u16::from_le_bytes([c[1][0], c[1][1]]);
+            let Some(&(_, year)) = ANNIVERSARY_EFFECTS.iter().find(|(e, _)| *e == id) else { continue };
+            let start = c.get(0).unwrap().start();
+            if start < 10 || !seen.insert(le32(&c[2])) {
+                continue;
+            }
+            let mut v = 0u64;
+            for &b in &x[start - 10..start - 5] {
+                v = v << 8 | b as u64;
+            }
+            let entity = u32::from_le_bytes(((v >> 1) as u32).to_be_bytes());
+            out.push((year, entity));
+        }
     }
     out
 }

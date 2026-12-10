@@ -1,6 +1,6 @@
 //! Packets in, meter updates out.
 
-use crate::decode::{cast_skill, cast_tick, find_effect_hits, find_health, find_relayed_casts, find_hits, find_names, find_spawns, find_effect_markers, has_box_explosion, is_zone_load, zone_load_player, from_game_id};
+use crate::decode::{cast_skill, cast_tick, find_effect_hits, find_health, find_relayed_casts, find_hits, find_names, find_spawns, find_effect_markers, find_anniversary_effects, has_box_explosion, is_zone_load, zone_load_player, from_game_id};
 use crate::meter::Meter;
 use crate::packet::parse_udp;
 use crate::raknet::Reassembler;
@@ -48,6 +48,9 @@ impl Engine {
                 }
                 for source in find_effect_markers(&msg) {
                     meter.on_effect_marker(time, source);
+                }
+                for (year, entity) in find_anniversary_effects(&msg) {
+                    meter.on_anniversary_effect(time, year, entity);
                 }
                 for h in find_hits(&msg) {
                     meter.on_hit(time, h);
